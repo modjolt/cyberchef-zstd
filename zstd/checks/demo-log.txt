@@ -1,0 +1,8 @@
+# DEMO DATA - fictional log for a CyberChef Zstd test. Not real systems, people or traffic.
+2026-01-15T09:00:01Z host=demo-web-01.example.com level=INFO  msg="service started" build=demo-1.2.3
+2026-01-15T09:00:04Z host=demo-web-01.example.com level=INFO  msg="GET /api/widgets 200" client=192.0.2.10 ms=12
+2026-01-15T09:00:07Z host=demo-web-01.example.com level=WARN  msg="slow query" table=demo_widgets ms=842
+2026-01-15T09:00:09Z host=demo-web-02.example.com level=INFO  msg="GET /api/gadgets 200" client=198.51.100.23 ms=9
+2026-01-15T09:00:12Z host=demo-web-02.example.com level=ERROR msg="upstream timeout" upstream=demo-cache.example.net
+2026-01-15T09:00:15Z host=demo-web-01.example.com level=INFO  msg="user jane.doe@example.com signed in (fake account)"
+2026-01-15T09:00:18Z host=demo-web-01.example.com level=INFO  msg="unicode check: café ✓ 日本語 🚀"

@@ -1,0 +1,1 @@
+Feature request: zstd compression support (gchq/CyberChef#1470): Zstd Decompress and Zstd Compress (compression level 1-22, default 3) operations in the Compression category, working in the browser build

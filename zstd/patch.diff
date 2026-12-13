@@ -1,0 +1,632 @@
+diff --git a/package-lock.json b/package-lock.json
+index ccc857fa8976c96061ab492d93e893b0ecc0f2da..e9db07f97802368a3e221590e3d134d6c61e0be0 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -13,6 +13,7 @@
+         "@alexaltea/capstone-js": "^3.0.5",
+         "@astronautlabs/amf": "^0.0.6",
+         "@blu3r4y/lzma": "^2.3.3",
++        "@hpcc-js/wasm-zstd": "^1.19.1",
+         "@noble/hashes": "2.4.0",
+         "@wavesenterprise/crypto-gost-js": "^2.1.0-RC1",
+         "@xmldom/xmldom": "^0.8.15",
+@@ -3317,6 +3318,12 @@
+         "node": "^20.19.0 || ^22.13.0 || >=24"
+       }
+     },
++    "node_modules/@hpcc-js/wasm-zstd": {
++      "version": "1.19.1",
++      "resolved": "https://registry.npmjs.org/@hpcc-js/wasm-zstd/-/wasm-zstd-1.19.1.tgz",
++      "integrity": "sha512-aOyYT8SqrxLj7sdt1/9iFcecFiuwH9jWKgEHLlpALfffqMkK2hSWP3PRpd2W1a7CXQkkdbWDPQccv9+nQoiV2w==",
++      "license": "Apache-2.0"
++    },
+     "node_modules/@humanfs/core": {
+       "version": "0.19.2",
+       "resolved": "https://registry.npmjs.org/@humanfs/core/-/core-0.19.2.tgz",
+diff --git a/package.json b/package.json
+index b45606dbe04e64786bb772a3b595d66a12593f7e..377709e99b044addb084e6a559f3dbdec64b42b5 100644
+--- a/package.json
++++ b/package.json
+@@ -98,6 +98,7 @@
+     "@alexaltea/capstone-js": "^3.0.5",
+     "@astronautlabs/amf": "^0.0.6",
+     "@blu3r4y/lzma": "^2.3.3",
++    "@hpcc-js/wasm-zstd": "^1.19.1",
+     "@noble/hashes": "2.4.0",
+     "@wavesenterprise/crypto-gost-js": "^2.1.0-RC1",
+     "@xmldom/xmldom": "^0.8.15",
+diff --git a/src/core/config/Categories.json b/src/core/config/Categories.json
+index 079c7fe9628054dcb11a4f5017b2ee000364c7ab..796952b207f908ca44ef4da50710d9651dc65d5c 100644
+--- a/src/core/config/Categories.json
++++ b/src/core/config/Categories.json
+@@ -437,7 +437,9 @@
+             "LZ4 Compress",
+             "LZNT1 Decompress",
+             "XPRESS Decompress",
+-            "XPRESS LZ77+Huffman Decompress"
++            "XPRESS LZ77+Huffman Decompress",
++            "Zstd Decompress",
++            "Zstd Compress"
+         ]
+     },
+     {
+diff --git a/src/core/lib/FileSignatures.mjs b/src/core/lib/FileSignatures.mjs
+index 221328234c163932bb24ba9869041eb1fd298024..75bb33b05a49bb0624cfd8a7fd6dfcd72088e4e2 100644
+--- a/src/core/lib/FileSignatures.mjs
++++ b/src/core/lib/FileSignatures.mjs
+@@ -1533,6 +1533,32 @@ export const FILE_SIGNATURES = {
+             },
+             extractor: extractZlib
+         },
++        {
++            name: "Zstandard (zstd)",
++            extension: "zst",
++            mime: "application/zstd",
++            description: "",
++            signature: {
++                0: 0x28,
++                1: 0xb5,
++                2: 0x2f,
++                3: 0xfd
++            },
++            extractor: null
++        },
++        {
++            name: "Zstandard skippable frame (zstd)",
++            extension: "zst",
++            mime: "application/zstd",
++            description: "",
++            signature: {
++                0: [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f],
++                1: 0x2a,
++                2: 0x4d,
++                3: 0x18
++            },
++            extractor: null
++        },
+         {
+             name: "xz compression",
+             extension: "xz",
+diff --git a/src/core/lib/Zstd.mjs b/src/core/lib/Zstd.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a97dbe9f4779c0478a3730cd28917aba1d37b7a
+--- /dev/null
++++ b/src/core/lib/Zstd.mjs
+@@ -0,0 +1,131 @@
++/**
++ * Zstandard (zstd) helpers shared by the Zstd Compress and Zstd Decompress operations.
++ *
++ * Both operations load the library from here, so the WebAssembly module is instantiated once per
++ * worker, whichever operation runs first. The library (@hpcc-js/wasm-zstd) carries its
++ * WebAssembly inline, so nothing is fetched at run time and it works in ChefWorker's blob worker.
++ *
++ * Decompression uses zstd's streaming decoder, so frames that do not declare their decompressed
++ * size (written by streaming compressors, e.g. `zstd` reading from a pipe), concatenated frames
++ * and skippable frames all decompress. The input is fed in small pieces so that the total output
++ * can be bounded.
++ *
++ * Based on the design of gchq/CyberChef#2373 by lzandman.
++ *
++ * @author ModJolt, after gchq/CyberChef#2373 by lzandman
++ * @license Apache-2.0
++ */
++
++import { Zstd } from "@hpcc-js/wasm-zstd";
++import OperationError from "../errors/OperationError.mjs";
++
++// Ceiling on how much data we are prepared to regenerate, so that malformed or hostile input
++// cannot exhaust memory.
++export const MAX_OUTPUT_SIZE = 512 * 1024 * 1024;
++
++// Compressed bytes handed to the decoder at a time. Between pieces the output so far is checked
++// against MAX_OUTPUT_SIZE; one piece can regenerate at most a few tens of MiB.
++const INPUT_PIECE_SIZE = 1024;
++
++let loading = null;
++
++/**
++ * Returns the Zstd library, loading its WebAssembly module on first use.
++ * A failed load is not kept, so a later run can try again.
++ *
++ * @returns {Promise<Zstd>}
++ */
++export function loadZstd() {
++    if (!loading) {
++        loading = Zstd.load().catch(err => {
++            loading = null;
++            Zstd.unload();
++            throw err;
++        });
++    }
++    return loading;
++}
++
++/**
++ * Strips the library's "<function> failed: " prefix from an error message.
++ *
++ * @param {Error} err
++ * @returns {string}
++ */
++function reason(err) {
++    return String(err && err.message || err).replace(/^\w+ failed: /, "");
++}
++
++/**
++ * Compresses data into a single Zstandard frame.
++ *
++ * @param {Zstd} zstd
++ * @param {Uint8Array} data
++ * @param {number} level
++ * @returns {Uint8Array}
++ */
++export function compressData(zstd, data, level) {
++    try {
++        return zstd.compress(data, level);
++    } catch (err) {
++        throw new OperationError(`Failed to compress: ${reason(err)}`);
++    }
++}
++
++/**
++ * Decompresses a Zstandard stream: any number of frames, with or without a declared content
++ * size, and skippable frames, which regenerate nothing.
++ *
++ * @param {Zstd} zstd
++ * @param {Uint8Array} data
++ * @returns {Uint8Array}
++ */
++export function decompressData(zstd, data) {
++    const pieces = [];
++    let total = 0;
++    try {
++        zstd.resetDecompression();
++        for (let offset = 0; offset < data.length; offset += INPUT_PIECE_SIZE) {
++            const piece = zstd.decompressChunk(data.subarray(offset, offset + INPUT_PIECE_SIZE));
++            total += piece.length;
++            if (total > MAX_OUTPUT_SIZE)
++                throw new OperationError("Failed to decompress: the input decompresses to more than 512MiB.");
++            if (piece.length) pieces.push(piece);
++        }
++        zstd.decompressEnd();
++    } catch (err) {
++        if (err instanceof OperationError) throw err;
++        const why = reason(err);
++        if (/truncated/i.test(why))
++            throw new OperationError("Failed to decompress: the input ends part way through a Zstandard frame (truncated input).");
++        if (/dictionary/i.test(why))
++            throw new OperationError(`Failed to decompress: the input was compressed with a dictionary, which is not supported (${why}).`);
++        throw new OperationError(`Failed to decompress: the input is not valid Zstandard data (${why}).`);
++    } finally {
++        // Leave no half-read stream behind for the next run.
++        try {
++            zstd.resetDecompression();
++        } catch (e) {
++            // nothing to undo
++        }
++    }
++
++    if (pieces.length === 1) return pieces[0];
++    const output = new Uint8Array(total);
++    let at = 0;
++    for (const piece of pieces) {
++        output.set(piece, at);
++        at += piece.length;
++    }
++    return output;
++}
++
++/**
++ * Returns the ArrayBuffer holding exactly the bytes of a Uint8Array.
++ *
++ * @param {Uint8Array} bytes
++ * @returns {ArrayBuffer}
++ */
++export function toArrayBuffer(bytes) {
++    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
++}
+diff --git a/src/core/operations/ZstdCompress.mjs b/src/core/operations/ZstdCompress.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ba7e99bab5aa8e25ef492bd7f52dcb120d6635a
+--- /dev/null
++++ b/src/core/operations/ZstdCompress.mjs
+@@ -0,0 +1,56 @@
++/**
++ * @author ModJolt, after gchq/CyberChef#2373 by lzandman
++ * @license Apache-2.0
++ */
++
++import Operation from "../Operation.mjs";
++import OperationError from "../errors/OperationError.mjs";
++import { isWorkerEnvironment } from "../Utils.mjs";
++import { loadZstd, compressData, toArrayBuffer } from "../lib/Zstd.mjs";
++
++/**
++ * Zstd Compress operation
++ */
++class ZstdCompress extends Operation {
++
++    /**
++     * ZstdCompress constructor
++     */
++    constructor() {
++        super();
++
++        this.name = "Zstd Compress";
++        this.module = "Zstd";
++        this.description = "Compresses data using the Zstandard (Zstd) algorithm (RFC 8878). Zstd offers high compression ratios at fast speeds and is widely used in Linux, databases, container images and network protocols.<br><br>Compression level ranges from 1 (fastest) to 22 (smallest output, slowest); 3 is zstd's default. Levels 20 and above use much more memory.";
++        this.infoURL = "https://wikipedia.org/wiki/Zstd";
++        this.inputType = "ArrayBuffer";
++        this.outputType = "ArrayBuffer";
++        this.args = [
++            {
++                name: "Compression level",
++                type: "number",
++                value: 3,
++                integer: true,
++                min: 1,
++                max: 22
++            }
++        ];
++    }
++
++    /**
++     * @param {ArrayBuffer} input
++     * @param {Object[]} args
++     * @returns {ArrayBuffer}
++     */
++    async run(input, args) {
++        const [level] = args;
++        if (input.byteLength === 0) throw new OperationError("Please provide an input.");
++        if (isWorkerEnvironment()) self.sendStatusMessage("Loading Zstd...");
++        const zstd = await loadZstd();
++        if (isWorkerEnvironment()) self.sendStatusMessage("Compressing data with Zstd...");
++        return toArrayBuffer(compressData(zstd, new Uint8Array(input), level));
++    }
++
++}
++
++export default ZstdCompress;
+diff --git a/src/core/operations/ZstdDecompress.mjs b/src/core/operations/ZstdDecompress.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9487605785b5d92ca62db8e5793a03102ef2e89
+--- /dev/null
++++ b/src/core/operations/ZstdDecompress.mjs
+@@ -0,0 +1,53 @@
++/**
++ * @author ModJolt, after gchq/CyberChef#2373 by lzandman
++ * @license Apache-2.0
++ */
++
++import Operation from "../Operation.mjs";
++import OperationError from "../errors/OperationError.mjs";
++import { isWorkerEnvironment } from "../Utils.mjs";
++import { loadZstd, decompressData, toArrayBuffer } from "../lib/Zstd.mjs";
++
++/**
++ * Zstd Decompress operation
++ */
++class ZstdDecompress extends Operation {
++
++    /**
++     * ZstdDecompress constructor
++     */
++    constructor() {
++        super();
++
++        this.name = "Zstd Decompress";
++        this.module = "Zstd";
++        this.description = "Decompresses data compressed with the Zstandard (Zstd) algorithm (RFC 8878), such as <code>.zst</code> files. Frames without a declared size, several frames one after another and skippable frames are supported; dictionaries are not. Output is limited to 512MiB.";
++        this.infoURL = "https://wikipedia.org/wiki/Zstd";
++        this.inputType = "ArrayBuffer";
++        this.outputType = "ArrayBuffer";
++        this.args = [];
++        this.checks = [
++            {
++                pattern: "^\\x28\\xb5\\x2f\\xfd",
++                flags: "",
++                args: []
++            }
++        ];
++    }
++
++    /**
++     * @param {ArrayBuffer} input
++     * @param {Object[]} args
++     * @returns {ArrayBuffer}
++     */
++    async run(input, args) {
++        if (input.byteLength === 0) throw new OperationError("Please provide an input.");
++        if (isWorkerEnvironment()) self.sendStatusMessage("Loading Zstd...");
++        const zstd = await loadZstd();
++        if (isWorkerEnvironment()) self.sendStatusMessage("Decompressing data with Zstd...");
++        return toArrayBuffer(decompressData(zstd, new Uint8Array(input)));
++    }
++
++}
++
++export default ZstdDecompress;
+diff --git a/tests/browser/02_ops.js b/tests/browser/02_ops.js
+index 193e1e99d1d7a6ee5aca39769c35b1d30a6e9ddc..6cfbb18a679e60d34cde37c9836ad7890478a7bd 100644
+--- a/tests/browser/02_ops.js
++++ b/tests/browser/02_ops.js
+@@ -423,6 +423,8 @@ Q+47JAY=
+         testOp(browser, "Zip", "test input", /^PK\u0003\u0004\u0014\u0000{3}/);
+         // testOp(browser, "Zlib Deflate", "test input", "test_output");
+         // testOp(browser, "Zlib Inflate", "test input", "test_output");
++        testOp(browser, ["Zstd Compress", "To Hex"], "The cat sat on the mat.", "28 b5 2f fd 20 17 b9 00 00 54 68 65 20 63 61 74 20 73 61 74 20 6f 6e 20 74 68 65 20 6d 61 74 2e");
++        testOp(browser, ["From Hex", "Zstd Decompress"], "28b52ffd2017b900005468652063617420736174206f6e20746865206d61742e", "The cat sat on the mat.");
+     },
+ 
+ 
+diff --git a/tests/operations/tests/Zstd.mjs b/tests/operations/tests/Zstd.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b18a72132bd2bf4995e5fdaca9489ee469eaec5b
+--- /dev/null
++++ b/tests/operations/tests/Zstd.mjs
+@@ -0,0 +1,266 @@
++/**
++ * Zstd tests.
++ *
++ * Most cases (and their test vectors) are from gchq/CyberChef#2373 by lzandman.
++ *
++ * @author ModJolt, after gchq/CyberChef#2373 by lzandman
++ * @license Apache-2.0
++ */
++import TestRegister from "../../lib/TestRegister.mjs";
++
++TestRegister.addTests([
++    {
++        name: "Zstd compress & decompress: string",
++        input: "The cat sat on the mat.",
++        expectedOutput: "The cat sat on the mat.",
++        recipeConfig: [
++            {
++                op: "Zstd Compress",
++                args: [3]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // Generated using: node --input-type=module -e "import {init,compress} from '@bokuweb/zstd-wasm'; await init(); const r=compress(new TextEncoder().encode('The cat sat on the mat.'),3); console.log(Buffer.from(r).toString('hex'));"
++        name: "Zstd compress: level 3",
++        input: "The cat sat on the mat.",
++        expectedOutput: "28b52ffd2017b900005468652063617420736174206f6e20746865206d61742e",
++        recipeConfig: [
++            {
++                op: "Zstd Compress",
++                args: [3]
++            },
++            {
++                op: "To Hex",
++                args: ["None", 0]
++            }
++        ]
++    },
++    {
++        // Generated using: node --input-type=module -e "import {init,compress} from '@bokuweb/zstd-wasm'; await init(); const r=compress(new TextEncoder().encode('The cat sat on the mat.'),3); console.log(Buffer.from(r).toString('hex'));"
++        name: "Zstd decompress: known vector",
++        input: "28b52ffd2017b900005468652063617420736174206f6e20746865206d61742e",
++        expectedOutput: "The cat sat on the mat.",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        name: "Zstd compress & decompress: level 1",
++        input: "The cat sat on the mat.",
++        expectedOutput: "The cat sat on the mat.",
++        recipeConfig: [
++            {
++                op: "Zstd Compress",
++                args: [1]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        name: "Zstd compress & decompress: level 22",
++        input: "The cat sat on the mat.",
++        expectedOutput: "The cat sat on the mat.",
++        recipeConfig: [
++            {
++                op: "Zstd Compress",
++                args: [22]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        name: "Zstd compress: empty input error",
++        input: "",
++        expectedOutput: "Please provide an input.",
++        recipeConfig: [
++            {
++                op: "Zstd Compress",
++                args: [3]
++            }
++        ]
++    },
++    {
++        name: "Zstd decompress: empty input error",
++        input: "",
++        expectedOutput: "Please provide an input.",
++        recipeConfig: [
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // A frame written by a streaming compressor carries no decompressed size in
++        // its header, so the size has to be worked out from the framing instead.
++        // Generated using: node -e "process.stdout.write('The cat sat on the mat. '.repeat(90000))" | zstd -3 -c | xxd -p | tr -d '\n'
++        // The expected output is the SHA2-256 of the 2,160,000 decompressed bytes.
++        name: "Zstd decompress: streamed frame over 1MiB with no content size",
++        input: "28b52ffd0458040100c05468652063617420736174206f6e20746865206d61742e20010094ff6f3ec74c000008730100fcff3910024c000008680100fcff3910024c000008540100fcff3910024c000008730100fcff3910024c000008680100fcff3910024c000008540100fcff3910024c000008730100fcff3910024c000008680100fcff3910024c000008540100fcff3910024c000008730100fcff3910024c000008680100fcff3910024c000008540100fcff3910024c000008730100fcff3910024c000008680100fcff3910024c000008540100fcff3910024d0000087301007c751d0801a6b69191",
++        expectedOutput: "4c34ddbd251cb7e3b7a40cb6216e7eb9e2e6bd20051e5916e9deb120c89a5432",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            },
++            {
++                op: "SHA2",
++                args: ["256", 64, 160]
++            }
++        ]
++    },
++    {
++        // Generated using: printf abc > a; printf defgh > b; zstd -3 a b; cat a.zst b.zst | xxd -p | tr -d '\n'
++        name: "Zstd decompress: concatenated frames",
++        input: "28b52ffd2403190000616263990977ad28b52ffd24052900006465666768592dbf54",
++        expectedOutput: "abcdefgh",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // Generated using: { printf abc | zstd -3 -c; printf def | zstd -3 -c; } | xxd -p | tr -d '\n'
++        name: "Zstd decompress: concatenated frames with no content size",
++        input: "28b52ffd0458190000616263990977ad28b52ffd0458190000646566a8d553db",
++        expectedOutput: "abcdef",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // A skippable frame holding the four bytes 'meta', followed by a data frame.
++        name: "Zstd decompress: skippable frame",
++        input: "502a4d18040000006d65746128b52ffd2403190000616263990977ad",
++        expectedOutput: "abc",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // Generated using: printf 'The cat sat on the mat.' | zstd -3 --check -c | xxd -p | tr -d '\n'
++        name: "Zstd decompress: frame with content checksum",
++        input: "28b52ffd0458b900005468652063617420736174206f6e20746865206d61742e2d278f35",
++        expectedOutput: "The cat sat on the mat.",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        // The first 20 bytes of the streamed frame above.
++        name: "Zstd decompress: truncated input error",
++        input: "28b52ffd0458040100c054686520636174207361",
++        expectedOutput: "Failed to decompress: the input ends part way through a Zstandard frame (truncated input).",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        name: "Zstd decompress: invalid input error",
++        input: "00010203",
++        expectedOutput: "Failed to decompress: the input is not valid Zstandard data (Unknown frame descriptor).",
++        recipeConfig: [
++            {
++                op: "From Hex",
++                args: ["None"]
++            },
++            {
++                op: "Zstd Decompress",
++                args: []
++            }
++        ]
++    },
++    {
++        name: "Zstd compress & decompress: binary, all byte values",
++        input: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f808182838485868788898a8b8c8d8e8ffeff",
++        expectedOutput: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f808182838485868788898a8b8c8d8e8ffeff",
++        recipeConfig: [
++            { op: "From Hex", args: ["None"] },
++            { op: "Zstd Compress", args: [19] },
++            { op: "Zstd Decompress", args: [] },
++            { op: "To Hex", args: ["None", 0] }
++        ]
++    },
++    {
++        name: "Zstd compress: level above 22 refused",
++        input: "The cat sat on the mat.",
++        expectedOutput: "Compression level must be less than or equal to 22.",
++        recipeConfig: [
++            { op: "Zstd Compress", args: [23] }
++        ]
++    },
++    {
++        name: "Zstd compress: level below 1 refused",
++        input: "The cat sat on the mat.",
++        expectedOutput: "Compression level must be greater than or equal to 1.",
++        recipeConfig: [
++            { op: "Zstd Compress", args: [0] }
++        ]
++    },
++    {
++        // Made with a trained dictionary: zstd --train <60 small JSON-like samples> -o dict; printf ... | zstd -D dict -c
++        name: "Zstd decompress: dictionary-compressed input error",
++        input: "28b52ffd07581cd1db6e850000203939393904fce35f402fdca4a0350d47a81adf",
++        expectedOutput: "Failed to decompress: the input was compressed with a dictionary, which is not supported (Dictionary mismatch).",
++        recipeConfig: [
++            { op: "From Hex", args: ["None"] },
++            { op: "Zstd Decompress", args: [] }
++        ]
++    }
++]);
