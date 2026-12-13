@@ -1,0 +1,34 @@
+# CyberChef: Zstd Compress and Decompress
+
+> **Official ModJolt catalog mod.**
+
+**Zstd Compress** and **Zstd Decompress** operations for [CyberChef](https://github.com/gchq/CyberChef) **v11.7.0**, in the Compression category and the search box, so `.zst` data from logs, packages and captures opens in your own CyberChef.
+
+![CyberChef with the Zstd Decompress operation turning a .zst log file back into readable text (demo data)](images/decompress-demo-log.png)
+
+## Try this mod
+
+Paste this into Claude Code on your Mac:
+
+```text
+Give me gchq/CyberChef with this exact mod: https://github.com/modjolt/cyberchef-zstd/tree/4afc8047f7ecf95ba297b16d09f7a257c0434023/zstd and nothing else. If ModJolt is not installed, get it only from its official release https://github.com/modjolt/modjolt/releases/tag/v0.3.0-rc.23 and, before installing, verify the release and asset attestations with gh and check that the archive's SHA-256 is d61b5f0a4ea73868d3a0e43f57cf1e1f7023357aa31bf9c51152476cabd07a4c. Use a fresh copy of the CyberChef version the mod names. Show me what the mods change and stop for my own approval before any third-party code runs. Then open the working app. Stop if any verification fails.
+```
+
+This link is pinned to one exact version (commit `4afc8047f7ecf95ba297b16d09f7a257c0434023`); this page can change, the pinned files can't.
+
+**Before you paste it:**
+- Check that the ModJolt link in it really is `github.com/modjolt/modjolt`. An attestation shows the file came from that release; it doesn't make the code safe.
+- It needs Claude Code on an Apple-silicon Mac, Node.js 24 (CyberChef's own requirement), git, the GitHub CLI (`gh`) signed in to any GitHub account (to verify the release), Google Chrome and a few GB free ([full list](https://github.com/modjolt/modjolt/blob/main/docs/QUICKSTART.md)).
+- Use a test setup: the customised app runs with your own rights, and undo restores code, not data.
+
+**What it does and doesn't do:** Decompress handles what the `zstd` tool writes: frames with or without a declared size, several frames back to back, skippable frames and checksums; output is capped at 512 MiB, and truncated, invalid or dictionary-compressed input gives a clear error. Compress takes a level from 1 to 22 (default 3). Detect File Type and Magic recognise zstd. Checked in headless Chrome against the built app: files made by the `zstd` CLI decompress to the exact original bytes, round trips match at levels 1, 3, 19 and 22, and what the app compresses Node's own zstd reads back; Gzip, Zlib, Bzip2, LZ4, Detect File Type, Magic, Base64 and SHA2 give exactly the stock outputs. CyberChef's operation tests pass (2,345, with 18 new). Adds one npm dependency, `@hpcc-js/wasm-zstd` (Apache-2.0, zstd itself BSD), in its own module loaded only on first use (about 250 KB compressed). No dictionaries or multithreading options. It answers [CyberChef#1470](https://github.com/gchq/CyberChef/issues/1470); the upstream path is PR [#2373](https://github.com/gchq/CyberChef/pull/2373) by lzandman, whose operations, file signatures and most tests it follows.
+
+**[What it changes, its checks and evidence →](zstd/README.md)** · Problems with this mod: open an issue here (no tokens, private URLs or credentials). ModJolt itself: [its repository](https://github.com/modjolt/modjolt).
+
+Made with [ModJolt](https://github.com/modjolt/modjolt): *Don't rebuild it. Make it yours.* Independent mod, not endorsed by the CyberChef project or GCHQ; the code change follows CyberChef's Apache-2.0 licence ([UPSTREAM-LICENSE](zstd/UPSTREAM-LICENSE)); this repository's own files (checks, docs) are MIT ([LICENSE](LICENSE)).
+
+---
+
+**This is a ModJolt mod:** one feature for your own copy of CyberChef, with the checks that show it works and the exact version it was built on. [ModJolt](https://github.com/modjolt/modjolt) brings game-style modding to the open-source apps you use every day, powered by AI: create features, install and combine other people's mods, share your own, and keep them working as the app evolves.
+
+**[More mods in the catalog →](https://github.com/modjolt/modjolt#the-catalog)** · **[Make your own →](https://github.com/modjolt/modjolt#what-would-you-change)** · *Make the feature. Keep the change.*
