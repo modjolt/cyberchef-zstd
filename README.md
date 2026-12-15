@@ -5,7 +5,7 @@
 
 **Official ModJolt mod.** Not endorsed by the CyberChef project or GCHQ.
 
-**Not a Mac install.** It has not been checked on Linux yet: chromedriver's install script downloads its binary; ModJolt skips that download (its checks bring their own browser), not yet re-verified for this mod.
+**Runs on macOS.** Its checks need a browser, so they do not run on a Mac: ModJolt adds the mod and marks it NOT CHECKED ON THIS MAC. Linux is not recorded.
 
 ![CyberChef with the Zstd Decompress operation turning a .zst log file back into readable text (demo data)](images/decompress-demo-log.png)
 
@@ -19,7 +19,7 @@
 /plugin install modjolt --marketplace modjolt/modjolt
 ```
 
-**2.** On Linux, paste. It has not been checked there yet. On a Mac, this does not produce a running app.
+**2.** Paste:
 
 ```text
 Give me gchq/CyberChef with this exact mod: https://github.com/modjolt/cyberchef-zstd/tree/4afc8047f7ecf95ba297b16d09f7a257c0434023/zstd and nothing else. Use ModJolt from its Claude Code plugin; if ModJolt is not installed, stop and ask me to run /plugin install modjolt --marketplace modjolt/modjolt first. Use a fresh copy of the CyberChef version the mod names. Show me what the mod changes and stop for my own approval before any third-party code runs. Then open the working app.
@@ -39,7 +39,7 @@ Decompress handles what the `zstd` tool writes: frames with or without a declare
 
 | | Application runtime | Check record |
 |---|---|---|
-| macOS | Not supported. | Not recorded. Not run in the Mac Linux VM either. |
+| macOS | Native. Installed, built and the feature tried on a Mac, 2026-12-15, with ModJolt 0.4.0-rc.6. | Its checks need a browser and do not run on a Mac when you add the mod. They passed on the maintainers' Mac when the mod was saved, 2026-12-12. Code: CyberChef v11.7.0, mod tree `4afc8047f7ecf95ba297b16d09f7a257c0434023`. Evidence: `zstd/images/decompress-demo-log.png` in that tree. Checks: `zstd-ops-work` and `other-ops-unchanged`. |
 | Linux | The app can run on Linux. | Not recorded. Chromedriver's install script downloads its binary; ModJolt skips that download (its checks bring their own browser), not yet re-verified for this mod. |
 
 Checked with Node.js 24. Node.js 24 (CyberChef's own requirement). Builds the app before its checks.
