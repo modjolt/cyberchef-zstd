@@ -9,6 +9,8 @@
 
 ![CyberChef with the Zstd Decompress operation turning a .zst log file back into readable text (demo data)](images/decompress-demo-log.png)
 
+**Download it, ready to use:** [CyberChef 11.7.0 with Brotli, Zstandard and SVG rendering](https://github.com/modjolt/cyberchef-zstd/releases/tag/v11.7.0-1) (51 MB), with instructions. It works offline.
+
 **Zstd Compress** and **Zstd Decompress** operations for [CyberChef](https://github.com/gchq/CyberChef) **v11.7.0**, in the Compression category and the search box, so `.zst` data from logs, packages and captures opens in your own CyberChef.
 
 ## Install
