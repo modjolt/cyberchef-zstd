@@ -13,6 +13,8 @@
 
 **Zstd Compress** and **Zstd Decompress** operations for [CyberChef](https://github.com/gchq/CyberChef) **v11.7.0**, in the Compression category and the search box, so `.zst` data from logs, packages and captures opens in your own CyberChef.
 
+**Asked for in** [CyberChef #1470](https://github.com/gchq/CyberChef/issues/1470) ([our answer](https://github.com/gchq/CyberChef/issues/1470#issuecomment-7657629493)).
+
 ## Install
 
 **1.** Once, in Claude Code:
